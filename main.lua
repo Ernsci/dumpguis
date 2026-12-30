@@ -1,4 +1,4 @@
--- Xoura Wave Remote Spy v2 (captures dot-calls, namecalls, return values & button constants)
+-- Xoura Wave Remote Spy v3 (hooks GET, GET_2, POST via BOTH hookfunction AND __namecall)
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local LP = Players.LocalPlayer
@@ -44,60 +44,19 @@ local NOISE = {
 	Camera = true, Ping = true, Sync = true,
 }
 
+local lastLogKey, lastLogT = "", 0
 local function logRemote(kind, remote, argsStr, retStr)
-	addLog(string.format("[%.1fs][%s] %s(%s)%s", os.clock(), kind, tostring(remote), argsStr, retStr and (" => " .. retStr) or ""))
+	local key = kind .. "|" .. tostring(remote) .. "|" .. argsStr
+	local now = os.clock()
+	if key == lastLogKey and (now - lastLogT) < 0.05 then return end
+	lastLogKey, lastLogT = key, now
+	addLog(string.format("[%.1fs][%s] %s(%s)%s", now, kind, tostring(remote), argsStr, retStr and (" => " .. retStr) or ""))
 end
 
--- 1. List all remotes under ReplicatedStorage.Assets.Remotes
-pcall(function()
-	local rems = RS:FindFirstChild("Assets") and RS.Assets:FindFirstChild("Remotes")
-	if rems then
-		local names = {}
-		for _, c in ipairs(rems:GetChildren()) do
-			names[#names + 1] = c.Name .. "[" .. c.ClassName .. "]"
-		end
-		addLog("[REMOTES] " .. table.concat(names, ", "))
-	end
-end)
-
--- 2. Hook GET.InvokeServer and POST.FireServer directly via hookfunction
-local hookedFn = false
-if type(hookfunction) == "function" then
-	pcall(function()
-		local rems = RS.Assets.Remotes
-		local getR = rems:FindFirstChild("GET")
-		local postR = rems:FindFirstChild("POST")
-		if getR then
-			local oldInv
-			oldInv = hookfunction(getR.InvokeServer, newcclosure(function(self, ...)
-				local a1 = tostring(select(1, ...) or "")
-				if not NOISE[a1] then
-					local argsStr = fmtArgs(...)
-					local res = table.pack(oldInv(self, ...))
-					logRemote("GET:Invoke", self.Name, argsStr, fmtArgs(table.unpack(res, 1, res.n)))
-					return table.unpack(res, 1, res.n)
-				end
-				return oldInv(self, ...)
-			end))
-			hookedFn = true
-		end
-		if postR then
-			local oldFire
-			oldFire = hookfunction(postR.FireServer, newcclosure(function(self, ...)
-				local a1 = tostring(select(1, ...) or "")
-				if not NOISE[a1] then
-					logRemote("POST:Fire", self.Name, fmtArgs(...))
-				end
-				return oldFire(self, ...)
-			end))
-			hookedFn = true
-		end
-	end)
-end
-
--- 3. Fallback __namecall hook if hookfunction missed
-if not hookedFn and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
-	pcall(function()
+-- 1. ALWAYS hook __namecall (catches colon calls on GET, GET_2, POST, and any other remote)
+local ncOk = false
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+	ncOk = pcall(function()
 		local oldNc
 		oldNc = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
 			local m = getnamecallmethod()
@@ -119,54 +78,68 @@ if not hookedFn and type(hookmetamethod) == "function" and type(getnamecallmetho
 	end)
 end
 
--- 4. Inspect button connections & constants for Upgrade / Equipment / Blessing
-local function inspectBtn(label, btn)
-	if not btn then addLog("[BTN] " .. label .. " = nil") return end
-	if type(getconnections) ~= "function" then addLog("[BTN] " .. label .. " (no getconnections)") return end
-	local info = {}
-	for _, sig in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down" }) do
-		pcall(function()
-			local conns = getconnections(btn[sig])
-			if #conns > 0 then
-				info[#info + 1] = sig .. "=" .. #conns
-				if type(getconstants) == "function" then
-					for idx, c in ipairs(conns) do
-						if c.Function then
-							local ok, consts = pcall(getconstants, c.Function)
-							if ok and type(consts) == "table" then
-								local strs = {}
-								for _, v in pairs(consts) do
-									if type(v) == "string" and #v > 0 and #v < 40 then
-										strs[#strs + 1] = v
-									end
-								end
-								if #strs > 0 then
-									addLog("[CONSTS] " .. label .. "." .. sig .. "#" .. idx .. ": " .. table.concat(strs, ", "))
-								end
-							end
-						end
-					end
+-- 2. ALSO hook InvokeServer / FireServer on GET, GET_2, POST via hookfunction (catches dot calls)
+local hfCount = 0
+if type(hookfunction) == "function" then
+	pcall(function()
+		local rems = RS.Assets.Remotes
+		local getR = rems:FindFirstChild("GET") or rems:FindFirstChild("GET_2")
+		local postR = rems:FindFirstChild("POST")
+		if getR then
+			local oldInv
+			oldInv = hookfunction(getR.InvokeServer, newcclosure(function(self, ...)
+				local a1 = tostring(select(1, ...) or "")
+				if not NOISE[a1] then
+					local argsStr = fmtArgs(...)
+					local res = table.pack(oldInv(self, ...))
+					logRemote("HF:Invoke", typeof(self) == "Instance" and self.Name or tostring(self), argsStr, fmtArgs(table.unpack(res, 1, res.n)))
+					return table.unpack(res, 1, res.n)
 				end
+				return oldInv(self, ...)
+			end))
+			hfCount += 1
+		end
+		if postR then
+			local oldFire
+			oldFire = hookfunction(postR.FireServer, newcclosure(function(self, ...)
+				local a1 = tostring(select(1, ...) or "")
+				if not NOISE[a1] then
+					logRemote("HF:Fire", typeof(self) == "Instance" and self.Name or tostring(self), fmtArgs(...))
+				end
+				return oldFire(self, ...)
+			end))
+			hfCount += 1
+		end
+	end)
+end
+
+-- 3. Check ALL GuiObject signals on Max_Use (including InputBegan / TouchTap / MouseButton1Up)
+local function inspectAllSignals(label, obj)
+	if not obj or type(getconnections) ~= "function" then return end
+	local found = {}
+	for _, sig in ipairs({ "Activated", "MouseButton1Click", "MouseButton1Down", "MouseButton1Up", "InputBegan", "InputEnded", "TouchTap" }) do
+		pcall(function()
+			local conns = getconnections(obj[sig])
+			if #conns > 0 then
+				found[#found + 1] = sig .. "=" .. #conns
 			end
 		end)
 	end
-	addLog("[BTN] " .. label .. " conns: " .. (#info > 0 and table.concat(info, ", ") or "none"))
+	addLog("[SIGS] " .. label .. ": " .. (#found > 0 and table.concat(found, ", ") or "none"))
 end
 
 pcall(function()
 	local iface = PG:FindFirstChild("Interface")
 	if iface then
 		local upg = iface:FindFirstChild("Upgrade")
-		inspectBtn("Max_Use", upg and upg:FindFirstChild("Max_Use", true))
+		inspectAllSignals("Max_Use", upg and upg:FindFirstChild("Max_Use", true))
 		local eq = iface:FindFirstChild("Equipment")
-		inspectBtn("Eq_All", eq and eq:FindFirstChild("All", true))
-		inspectBtn("Eq_Upgrade", eq and eq:FindFirstChild("Stat") and eq.Stat:FindFirstChild("Upgrade"))
-		local bl = iface:FindFirstChild("Blessing")
-		inspectBtn("Blessing_Roll", bl and bl:FindFirstChild("Roll", true))
+		inspectAllSignals("Eq_All", eq and eq:FindFirstChild("All", true))
+		inspectAllSignals("Eq_Upgrade", eq and eq:FindFirstChild("Stat") and eq.Stat:FindFirstChild("Upgrade"))
 	end
 end)
 
-addLog("[INIT] Wave Remote Spy active (hookfunction=" .. tostring(hookedFn) .. "). Click 1 HQ Upgrade, 1 Equipment Upgrade, 1 Market Buy, 1 Blessing Roll!")
+addLog("[INIT] Wave Spy v3 ready (namecall=" .. tostring(ncOk) .. ", hookfn=" .. tostring(hfCount) .. "). Now click 1 HQ Upgrade, 1 Equipment Upgrade, 1 Market Buy, 1 Blessing Roll!")
 
 -- Floating Copy UI
 pcall(function()
