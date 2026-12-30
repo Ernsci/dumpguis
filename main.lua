@@ -8,6 +8,14 @@ local logs = {}
 local function addLog(line)
 	logs[#logs + 1] = line
 	print("[WAVE_SPY] " .. line)
+	pcall(function()
+		if type(makefolder) == "function" and type(isfolder) == "function" and not isfolder("XouraHub_AOTR") then
+			makefolder("XouraHub_AOTR")
+		end
+		if type(writefile) == "function" then
+			writefile("XouraHub_AOTR/wave_spy.txt", table.concat(logs, "\n"))
+		end
+	end)
 end
 
 local function fmt(v, depth)
